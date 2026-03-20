@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>2FA 流光验证器</title>
+    <style>
+        /* 1. 基础重置与动态流光背景 */
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        
+        body {
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'PingFang SC', 'SF Pro Text', 'Helvetica Neue', sans-serif;
+            /* 动态渐变动画 */
+            background: linear-gradient(45deg, #ee7752, #e73c7e, #23a6d5, #23d5ab);
+            background-size: 400% 400%;
+            animation: gradientBG 15s ease infinite;
+            overflow: hidden;
+        }
+
+        @keyframes gradientBG {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+        /* 2. 玻璃拟态卡片 */
+        .glass-card {
+            width: 90%;
+            max-width: 360px;
+            background: rgba(255, 255, 255, 0.2);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            border-radius: 32px;
+            padding: 40px 30px;
+            box-shadow: 0 25px 50px rgba(0, 0, 0, 0.1);
+            text-align: center;
+            color: white;
+        }
+
+        .title { font-size: 24px; font-weight: 600; margin-bottom: 30px; letter-spacing: 1px; }
+
+        /* 3. 输入框美化 */
+        .input-wrapper { margin-bottom: 30px; }
+        input {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 16px;
+            padding: 12px;
+            color: white;
+            font-family: monospace;
+            text-align: center;
+            font-size: 14px;
+            outline: none;
+            transition: 0.3s;
+        }
+        input:focus { background: rgba(255, 255, 255, 0.2); border-color: white; }
+
+        /* 4. 验证码核心区 */
+        .otp-container {
+            cursor: pointer;
+            padding: 20px;
+            border-radius: 24px;
+            background: rgba(255, 255, 255, 0.1);
+            transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        .otp-container:active { transform: scale(0.92); background: rgba(255, 255, 255, 0.15); }
+
+        .otp-code {
+            font-size: 56px;
+            font-weight: 700;
+            letter-spacing: 6px;
+            font-variant-numeric: tabular-nums;
+            margin-bottom: 10px;
+            text-shadow: 0 4px 10px rgba(0,0,0,0.1);
+        }
+
+        /* 5. 进度条与倒计时 */
+        .progress-box { width: 100%; height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; margin: 15px 0; overflow: hidden; }
+        .progress-bar { height: 100%; width: 0%; background: white; transition: width 1s linear; }
+
+        .info-row { display: flex; justify-content: space-between; font-size: 12px; opacity: 0.8; font-weight: 300; }
+
+        /* 6. 消息提示 */
+        #toast {
+            position: fixed;
+            top: 10%;
+            background: white;
+            color: #e73c7e;
+            padding: 10px 25px;
+            border-radius: 30px;
+            font-weight: 600;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.1);
+            opacity: 0;
+            transform: translateY(-20px);
+            transition: 0.4s cubic-bezier(0.68, -0.55, 0.265, 1.55);
+            pointer-events: none;
+        }
+        #toast.show { opacity: 1; transform: translateY(0); }
+    </style>
+</head>
+<body>
+
+<div id="toast">已成功复制验证码</div>
+
+<div class="glass-card">
+    <div class="title">Github-2FA Authenticator</div>
+
+    <div class="input-wrapper">
+        <input type="text" id="secret" value="6V6LZGK6XNDOEPGM" spellcheck="false" placeholder="输入密钥" oninput="run()">
+    </div>
+
+    <div class="otp-container" onclick="doCopy()">
+        <div class="otp-code" id="code">000000</div>
+        <div class="info-row">
+            <span id="timerText">剩余 00s</span>
+            <span>点击复制</span>
+        </div>
+        <div class="progress-box">
+            <div class="progress-bar" id="bar"></div>
+        </div>
+    </div>
+    
+    <div style="font-size: 11px; margin-top: 30px; opacity: 0.5;">在线计算，快速验证登陆</div>
+</div>
+
+<script>
+    // Base32 算法：将密钥转为十六进制
+    function b32ToHex(s) {
+        const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let bin = "";
+        s = s.replace(/\s/g, "").toUpperCase();
+        for (let char of s) {
+            let val = alphabet.indexOf(char);
+            if (val !== -1) bin += val.toString(2).padStart(5, '0');
+        }
+        let hex = "";
+        for (let i = 0; i + 4 <= bin.length; i += 4) {
+            hex += parseInt(bin.substring(i, i + 4), 2).toString(16);
+        }
+        return hex;
+    }
+
+    // TOTP 计算：利用 Web Crypto 原生 API
+    async function calc(secret) {
+        try {
+            const step = Math.floor(Date.now() / 1000 / 30).toString(16).padStart(16, '0');
+            const keyHex = b32ToHex(secret);
+            const keyData = new Uint8Array(keyHex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
+            const msgData = new Uint8Array(step.match(/.{1,2}/g).map(b => parseInt(b, 16)));
+
+            const key = await window.crypto.subtle.importKey("raw", keyData, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+            const hmac = await window.crypto.subtle.sign("HMAC", key, msgData);
+            const hash = new Uint8Array(hmac);
+            const offset = hash[hash.length - 1] & 0xf;
+            const binary = ((hash[offset] & 0x7f) << 24) | ((hash[offset+1] & 0xff) << 16) | ((hash[offset+2] & 0xff) << 8) | (hash[offset+3] & 0xff);
+            return (binary % 1000000).toString().padStart(6, '0');
+        } catch (e) { return "ERROR"; }
+    }
+
+    // 界面刷新逻辑
+    async function run() {
+        const secret = document.getElementById('secret').value;
+        const codeEl = document.getElementById('code');
+        const barEl = document.getElementById('bar');
+        const timerEl = document.getElementById('timerText');
+
+        if (!secret) { codeEl.innerText = "000000"; return; }
+
+        codeEl.innerText = await calc(secret);
+
+        const sec = 30 - (Math.floor(Date.now() / 1000) % 30);
+        barEl.style.width = (sec / 30 * 100) + "%";
+        timerEl.innerText = `剩余 ${sec}s`;
+    }
+
+    // 复制与震动提示
+    function doCopy() {
+        const val = document.getElementById('code').innerText;
+        if (val === "000000" || val === "ERROR") return;
+
+        navigator.clipboard.writeText(val).then(() => {
+            const toast = document.getElementById('toast');
+            toast.classList.add('show');
+            if (window.navigator.vibrate) window.navigator.vibrate(20); // 触感反馈
+            setTimeout(() => toast.classList.remove('show'), 1500);
+        });
+    }
+
+    // 初始化运行
+    run();
+    setInterval(run, 1000);
+</script>
+
+</body>
+</html>
